@@ -1,0 +1,70 @@
+
+server:
+  port: 8080
+  tomcat:
+    threads:
+      max: ${TOMCAT_MAX_THREADS:300}
+      min-spare: ${TOMCAT_MIN_SPARE_THREADS:30}
+    accept-count: ${TOMCAT_ACCEPT_COUNT:1000}
+    max-connections: ${TOMCAT_MAX_CONNECTIONS:10000}
+
+spring:
+  application:
+    name: flashmall-phase6
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:flashmall}?useUnicode=true&characterEncoding=utf8mb4&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${DB_USER:root}
+    password: ${DB_PASSWORD:root}
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:30}
+      minimum-idle: ${DB_POOL_MIN_IDLE:10}
+      connection-timeout: 30000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      database: 0
+      timeout: 3s
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:flashmall}
+    password: ${RABBITMQ_PASSWORD:flashmall}
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    listener:
+      simple:
+        acknowledge-mode: manual
+        prefetch: 10
+        concurrency: 2
+        max-concurrency: 4
+        retry:
+          enabled: false
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto
+
+flashmall:
+  executor:
+    seckill:
+      core-size: ${SECKILL_EXECUTOR_CORE_SIZE:8}
+      max-size: ${SECKILL_EXECUTOR_MAX_SIZE:32}
+      queue-capacity: ${SECKILL_EXECUTOR_QUEUE_CAPACITY:1000}
+  mq:
+    seckill:
+      concurrent-consumers: ${SECKILL_MQ_CONCURRENT_CONSUMERS:4}
+      max-concurrent-consumers: ${SECKILL_MQ_MAX_CONCURRENT_CONSUMERS:12}
+      prefetch-count: ${SECKILL_MQ_PREFETCH_COUNT:20}
+  failed-message:
+    scan-delay-ms: ${FAILED_MESSAGE_SCAN_DELAY_MS:5000}
+
+logging:
+  level:
+    com.flashmall: info

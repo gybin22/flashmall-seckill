@@ -1,0 +1,28 @@
+# Maven
+target/
+*.class
+
+# IDEA
+.idea/
+*.iml
+
+# Logs
+*.log
+logs/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local environment
+.env
+*.local
+
+# JMeter result files
+*.jtl
+report/
+*-report/
+
+# Temporary files
+*.tmp
+*.bak

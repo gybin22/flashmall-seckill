@@ -1,0 +1,83 @@
+@adminToken = 替换成管理员登录返回的token
+@userToken = 替换成普通用户登录返回的token
+@activityId = 替换成创建活动返回的data.id
+@failedMessageId = 替换成失败消息列表中的id
+
+### 1. 管理员登录，账号 admin / 123456
+POST http://localhost:8080/api/user/login
+Content-Type: application/json
+
+{
+  "username": "admin",
+  "password": "123456"
+}
+
+### 2. 普通用户登录，账号 alice / 123456
+POST http://localhost:8080/api/user/login
+Content-Type: application/json
+
+{
+  "username": "alice",
+  "password": "123456"
+}
+
+### 3. 管理员创建秒杀活动：会冻结 product.stock
+POST http://localhost:8080/api/admin/seckill/activity
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "productId": 4,
+  "seckillPrice": 2999.00,
+  "totalStock": 5,
+  "startTime": "2026-05-01T00:00:00",
+  "endTime": "2026-12-31T23:59:59"
+}
+
+### 4. 查询商品 4，验证普通库存已从 100 减少
+GET http://localhost:8080/api/product/4
+
+### 5. 普通用户尝试创建秒杀活动，应该返回 403 无权限
+POST http://localhost:8080/api/admin/seckill/activity
+Authorization: Bearer {{userToken}}
+Content-Type: application/json
+
+{
+  "productId": 4,
+  "seckillPrice": 2999.00,
+  "totalStock": 5,
+  "startTime": "2026-05-01T00:00:00",
+  "endTime": "2026-12-31T23:59:59"
+}
+
+### 6. 管理员预热秒杀库存到 Redis
+POST http://localhost:8080/api/admin/seckill/activity/{{activityId}}/preheat
+Authorization: Bearer {{adminToken}}
+
+### 7. 普通用户查询活动详情
+GET http://localhost:8080/api/seckill/activity/{{activityId}}
+Authorization: Bearer {{userToken}}
+
+### 8. 普通用户发起秒杀，返回 PROCESSING
+POST http://localhost:8080/api/seckill/{{activityId}}
+Authorization: Bearer {{userToken}}
+
+### 9. 查询秒杀结果，多点几次，等待 MQ 消费完成
+GET http://localhost:8080/api/seckill/result/{{activityId}}
+Authorization: Bearer {{userToken}}
+
+### 10. 管理员查询失败消息列表
+GET http://localhost:8080/api/admin/failed-messages?pageNo=1&pageSize=10
+Authorization: Bearer {{adminToken}}
+
+### 11. 管理员人工重试失败消息
+POST http://localhost:8080/api/admin/failed-messages/{{failedMessageId}}/retry
+Authorization: Bearer {{adminToken}}
+
+### 12. 管理员标记失败消息需要人工处理
+POST http://localhost:8080/api/admin/failed-messages/{{failedMessageId}}/manual-required?reason=人工确认不可恢复
+Authorization: Bearer {{adminToken}}
+
+### 13. 管理员取消活动，释放未售出的 available_stock 回 product.stock
+POST http://localhost:8080/api/admin/seckill/activity/{{activityId}}/cancel
+Authorization: Bearer {{adminToken}}
