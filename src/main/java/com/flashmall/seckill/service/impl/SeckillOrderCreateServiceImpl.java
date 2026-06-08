@@ -56,7 +56,6 @@ public class SeckillOrderCreateServiceImpl implements SeckillOrderCreateService 
     private final FailedMessageService failedMessageService;
     /**
      * Redis 预扣库存补偿服务。
-     *
      * 注意：MQ 消费失败和死信队列扫描都可能触发补偿，
      * 必须统一走这个服务，避免 Redis 库存被重复 increment。
      */
@@ -64,7 +63,6 @@ public class SeckillOrderCreateServiceImpl implements SeckillOrderCreateService 
 
     /**
      * 消费消息并创建秒杀订单。
-     *
      * 幂等设计：
      * 1. Redis messageId key 防止同一条 MQ 消息被重复处理。
      * 2. seckill_order 表 uk_user_activity 唯一索引防止同一用户重复下单。
