@@ -1,6 +1,6 @@
 package com.flashmall.seckill.mq;
 
-import com.flashmall.seckill.config.SeckillRabbitConfig;
+import com.flashmall.common.config.SeckillRabbitConfig;
 import lombok.RequiredArgsConstructor;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.stereotype.Component;

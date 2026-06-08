@@ -4,14 +4,15 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.flashmall.common.config.SeckillRabbitConfig;
 import com.flashmall.common.exception.BusinessException;
 import com.flashmall.failedmessage.constant.FailedMessageStatus;
 import com.flashmall.failedmessage.entity.FailedMessage;
 import com.flashmall.failedmessage.mapper.FailedMessageMapper;
 import com.flashmall.failedmessage.service.FailedMessageService;
 import com.flashmall.failedmessage.vo.FailedMessageVO;
-import com.flashmall.seckill.config.SeckillRabbitConfig;
 import com.flashmall.seckill.mq.SeckillOrderMessage;
+import com.flashmall.seckill.service.SeckillCompensationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.core.Message;
@@ -34,11 +35,16 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class FailedMessageServiceImpl implements FailedMessageService {
     private static final int DEFAULT_MAX_RETRY_COUNT = 3;
-
     private final FailedMessageMapper failedMessageMapper;
     private final RabbitTemplate rabbitTemplate;
     private final ObjectMapper objectMapper;
-
+    /**
+     * 统一 Redis 补偿服务。
+     *
+     * 死信消息落库和 MQ 消费者业务失败都可能触发 Redis 回补，
+     * 必须共用同一套幂等逻辑，避免同一条 messageId 重复加库存。
+     */
+    private final SeckillCompensationService compensationService;
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void recordDeadLetter(Message message) {
@@ -61,6 +67,10 @@ public class FailedMessageServiceImpl implements FailedMessageService {
             failedMessage.setStatus(FailedMessageStatus.WAIT_RETRY.getCode());
             failedMessage.setNextRetryTime(LocalDateTime.now());
             failedMessageMapper.insert(failedMessage);
+
+            // 第一次进入死信队列也要尝试补偿。
+            // 旧代码在这里直接 return，会导致第一次死信只落库、不回补 Redis。
+            compensateRedisIfNecessary(payload, reason);
             return;
         }
 
@@ -77,6 +87,11 @@ public class FailedMessageServiceImpl implements FailedMessageService {
         exists.setStatus(status);
         exists.setUpdateTime(LocalDateTime.now());
         failedMessageMapper.updateById(exists);
+
+        // 死信消息落库或更新后，尝试做 Redis 库存补偿。
+        // 补偿服务内部使用 seckill:compensate:{messageId} 保证幂等，
+        // 即使 MQ 消费者已经补偿过，这里也不会重复加库存。
+        compensateRedisIfNecessary(payload, reason);
     }
 
     @Override
@@ -175,5 +190,29 @@ public class FailedMessageServiceImpl implements FailedMessageService {
         FailedMessageVO vo = new FailedMessageVO();
         BeanUtils.copyProperties(message, vo);
         return vo;
+    }
+
+    /**
+     * 死信消息 Redis 补偿入口。
+     *
+     * 这里只负责解析 payload，然后调用统一补偿服务。
+     * 真正的“是否需要回补、是否已经回补过、订单是否已存在”等判断，
+     * 都放在 SeckillCompensationService 中，避免多个类各自实现导致重复补偿。
+     */
+    private void compensateRedisIfNecessary(String payload, String reason) {
+        SeckillOrderMessage orderMessage;
+        try {
+            orderMessage = objectMapper.readValue(payload, SeckillOrderMessage.class);
+        } catch (Exception e) {
+            log.warn("死信消息 payload 解析失败，跳过 Redis 补偿，payload={}", payload, e);
+            return;
+        }
+
+        compensationService.compensateRedisOnce(
+                orderMessage.getMessageId(),
+                orderMessage.getActivityId(),
+                orderMessage.getUserId(),
+                reason
+        );
     }
 }

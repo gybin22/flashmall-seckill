@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.flashmall.common.exception.BusinessException;
+import com.flashmall.common.exception.MessageProcessingException;
 import com.flashmall.failedmessage.service.FailedMessageService;
 import com.flashmall.order.constant.OrderSourceType;
 import com.flashmall.order.constant.OrderStatus;
@@ -18,6 +19,7 @@ import com.flashmall.seckill.entity.SeckillOrder;
 import com.flashmall.seckill.mapper.SeckillActivityMapper;
 import com.flashmall.seckill.mapper.SeckillOrderMapper;
 import com.flashmall.seckill.mq.SeckillOrderMessage;
+import com.flashmall.seckill.service.SeckillCompensationService;
 import com.flashmall.seckill.service.SeckillOrderCreateService;
 import com.flashmall.seckill.vo.SeckillResultVO;
 import lombok.RequiredArgsConstructor;
@@ -42,7 +44,8 @@ import java.util.concurrent.ThreadLocalRandom;
 public class SeckillOrderCreateServiceImpl implements SeckillOrderCreateService {
     private static final DateTimeFormatter ORDER_NO_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMddHHmmssSSS");
     private static final Duration RESULT_EXPIRE = Duration.ofDays(1);
-    private static final Duration MSG_IDEMPOTENT_EXPIRE = Duration.ofDays(1);
+    private static final Duration MSG_PROCESSING_EXPIRE = Duration.ofMinutes(2);
+    private static final Duration MSG_SUCCESS_EXPIRE = Duration.ofDays(1);
 
     private final SeckillActivityMapper activityMapper;
     private final SeckillOrderMapper seckillOrderMapper;
@@ -51,6 +54,13 @@ public class SeckillOrderCreateServiceImpl implements SeckillOrderCreateService 
     private final StringRedisTemplate stringRedisTemplate;
     private final ObjectMapper objectMapper;
     private final FailedMessageService failedMessageService;
+    /**
+     * Redis 预扣库存补偿服务。
+     *
+     * 注意：MQ 消费失败和死信队列扫描都可能触发补偿，
+     * 必须统一走这个服务，避免 Redis 库存被重复 increment。
+     */
+    private final SeckillCompensationService compensationService;
 
     /**
      * 消费消息并创建秒杀订单。
@@ -64,11 +74,38 @@ public class SeckillOrderCreateServiceImpl implements SeckillOrderCreateService 
     @Transactional(rollbackFor = Exception.class)
     public void createOrderFromMessage(SeckillOrderMessage message) {
         String msgKey = SeckillRedisKeys.messageKey(message.getMessageId());
-        Boolean firstConsume = stringRedisTemplate.opsForValue()
-                .setIfAbsent(msgKey, "PROCESSING", MSG_IDEMPOTENT_EXPIRE);
-        if (Boolean.FALSE.equals(firstConsume)) {
-            // RabbitMQ 至少一次投递语义下，重复消费是正常现象。重复消息直接忽略即可。
+
+        // 1. 先查询当前 messageId 的处理状态。
+        //    目的：区分“已经成功处理”和“正在处理但尚未完成”。
+        String currentStatus = stringRedisTemplate.opsForValue().get(msgKey);
+
+        if ("DONE".equals(currentStatus)) {
+            // 这条消息已经成功创建过订单。
+            // RabbitMQ 重复投递时，直接返回即可。
+            // 外层消费者会 basicAck，删除这次重复投递。
             return;
+        }
+
+        if ("PROCESSING".equals(currentStatus)) {
+            // 有两种可能：
+            // 1. 另一个消费者线程正在处理这条消息；
+            // 2. 上一次消费时服务宕机，只留下了 PROCESSING 标记。
+            //
+            // 注意：这里不建议直接 return。
+            // 如果直接 return，外层会 ACK，RabbitMQ 会删除消息。
+            // 一旦前一次其实没有创建订单成功，就会造成消息丢失。
+            throw new MessageProcessingException("消息正在处理中，稍后重试");
+        }
+
+        // 2. 尝试抢占这条消息的处理权。
+        //setIfAbsent 是 Redis 原子操作，只有第一个消费者能写入成功。
+        Boolean firstConsume = stringRedisTemplate.opsForValue()
+                .setIfAbsent(msgKey, "PROCESSING", MSG_PROCESSING_EXPIRE);
+
+        if (Boolean.FALSE.equals(firstConsume)) {
+            // 极端并发下，可能刚查询时没有状态，但另一个线程已经抢先写入 PROCESSING。
+            // 这里重新抛出可重试异常，让 MQ 稍后重新投递。
+            throw new MessageProcessingException("消息已被其他消费者抢先处理，稍后重试");
         }
 
         try {
@@ -84,22 +121,34 @@ public class SeckillOrderCreateServiceImpl implements SeckillOrderCreateService 
                     .last("LIMIT 1"));
             if (exists != null) {
                 saveResult(message.getUserId(), message.getActivityId(), SeckillResultStatus.SUCCESS, exists.getOrderNo());
-                stringRedisTemplate.opsForValue().set(msgKey, "DONE", MSG_IDEMPOTENT_EXPIRE);
+                stringRedisTemplate.opsForValue().set(msgKey, "DONE", MSG_SUCCESS_EXPIRE);
                 markFailedMessageSuccess(message.getMessageId());
                 return;
             }
 
             int stockUpdated = activityMapper.decreaseAvailableStock(activity.getId());
             if (stockUpdated == 0) {
-                rollbackRedisPreDeduct(message.getActivityId(), message.getUserId());
-                saveResult(message.getUserId(), message.getActivityId(), SeckillResultStatus.FAIL, null);
+                // MySQL 条件扣减失败，说明订单不会创建成功。
+                // 此时 Redis Lua 已经预扣过库存，所以要回补 Redis。
+                // 这里必须走统一补偿服务，和死信队列扫描共用同一个 compensateKey，防止重复回补。
+                compensationService.compensateRedisOnce(
+                        message.getMessageId(),
+                        message.getActivityId(),
+                        message.getUserId(),
+                        "MySQL 秒杀库存不足"
+                );
                 throw BusinessException.of("数据库库存不足");
             }
 
             Product product = productMapper.selectById(activity.getProductId());
             if (product == null || product.getStatus() == null || product.getStatus() != 1) {
-                rollbackRedisPreDeduct(message.getActivityId(), message.getUserId());
-                saveResult(message.getUserId(), message.getActivityId(), SeckillResultStatus.FAIL, null);
+                // 活动商品异常，当前事务会回滚 MySQL 扣减；Redis 预扣需要补偿一次。
+                compensationService.compensateRedisOnce(
+                        message.getMessageId(),
+                        message.getActivityId(),
+                        message.getUserId(),
+                        "活动商品不存在或已下架"
+                );
                 throw BusinessException.of("活动商品不存在或已下架");
             }
 
@@ -124,14 +173,20 @@ public class SeckillOrderCreateServiceImpl implements SeckillOrderCreateService 
             try {
                 seckillOrderMapper.insert(seckillOrder);
             } catch (DuplicateKeyException e) {
-                // 唯一索引兜底：如果并发下重复插入，事务回滚，避免产生脏订单。
-                rollbackRedisPreDeduct(message.getActivityId(), message.getUserId());
+                // 唯一索引兜底：如果并发下重复插入，当前事务会回滚订单和 MySQL 库存扣减。
+                // Redis 预扣同样需要补偿，但必须幂等，避免死信扫描再次回补。
+                compensationService.compensateRedisOnce(
+                        message.getMessageId(),
+                        message.getActivityId(),
+                        message.getUserId(),
+                        "同一用户同一活动重复插入秒杀订单"
+                );
                 saveResult(message.getUserId(), message.getActivityId(), SeckillResultStatus.DUPLICATE, null);
                 throw BusinessException.of("不能重复参与同一场秒杀");
             }
 
             saveResult(message.getUserId(), message.getActivityId(), SeckillResultStatus.SUCCESS, order.getOrderNo());
-            stringRedisTemplate.opsForValue().set(msgKey, "DONE", MSG_IDEMPOTENT_EXPIRE);
+            stringRedisTemplate.opsForValue().set(msgKey, "DONE", MSG_SUCCESS_EXPIRE);
             markFailedMessageSuccess(message.getMessageId());
         } catch (RuntimeException e) {
             // 当前事务会回滚。删除消息幂等 key 后，系统异常重试时仍能重新处理。
@@ -140,10 +195,6 @@ public class SeckillOrderCreateServiceImpl implements SeckillOrderCreateService 
         }
     }
 
-    private void rollbackRedisPreDeduct(Long activityId, Long userId) {
-        stringRedisTemplate.opsForValue().increment(SeckillRedisKeys.stockKey(activityId));
-        stringRedisTemplate.delete(SeckillRedisKeys.userKey(activityId, userId));
-    }
 
     private void saveResult(Long userId, Long activityId, SeckillResultStatus status, String orderNo) {
         SeckillResultVO vo = new SeckillResultVO();

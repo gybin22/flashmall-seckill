@@ -1,6 +1,6 @@
 package com.flashmall.failedmessage.service;
 
-import com.flashmall.seckill.config.SeckillRabbitConfig;
+import com.flashmall.common.config.SeckillRabbitConfig;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.core.Message;

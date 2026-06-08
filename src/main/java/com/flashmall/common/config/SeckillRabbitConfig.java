@@ -1,4 +1,4 @@
-package com.flashmall.seckill.config;
+package com.flashmall.common.config;
 
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;

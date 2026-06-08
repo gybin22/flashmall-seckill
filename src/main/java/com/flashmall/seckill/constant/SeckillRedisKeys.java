@@ -45,4 +45,15 @@ public final class SeckillRedisKeys {
     public static String messageKey(String messageId) {
         return "seckill:msg:" + messageId;
     }
+
+    /**
+     * Redis 预扣库存补偿幂等 key，例如 seckill:compensate:{messageId}。
+     *
+     * 同一条秒杀 MQ 消息可能在消费者失败时补偿，也可能在死信队列扫描时补偿。
+     * 这个 key 用来保证“同一条 messageId 对应的 Redis 库存最多只回补一次”，
+     * 防止库存被重复加回导致后续超卖。
+     */
+    public static String compensateKey(String messageId) {
+        return "seckill:compensate:" + messageId;
+    }
 }
