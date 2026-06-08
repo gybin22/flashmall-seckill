@@ -40,7 +40,6 @@ public class FailedMessageServiceImpl implements FailedMessageService {
     private final ObjectMapper objectMapper;
     /**
      * 统一 Redis 补偿服务。
-     *
      * 死信消息落库和 MQ 消费者业务失败都可能触发 Redis 回补，
      * 必须共用同一套幂等逻辑，避免同一条 messageId 重复加库存。
      */
@@ -194,7 +193,6 @@ public class FailedMessageServiceImpl implements FailedMessageService {
 
     /**
      * 死信消息 Redis 补偿入口。
-     *
      * 这里只负责解析 payload，然后调用统一补偿服务。
      * 真正的“是否需要回补、是否已经回补过、订单是否已存在”等判断，
      * 都放在 SeckillCompensationService 中，避免多个类各自实现导致重复补偿。

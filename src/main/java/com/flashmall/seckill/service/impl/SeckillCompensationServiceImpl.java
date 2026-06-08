@@ -17,12 +17,10 @@ import java.time.Duration;
 
 /**
  * 秒杀补偿服务实现。
- *
  * 为什么要单独抽出来：
  * 1. MQ 消费者业务失败时可能需要回补 Redis。
  * 2. 死信队列扫描落库时也可能需要回补 Redis。
  * 3. 如果两个地方各自 increment 库存，会出现重复回补。
- *
  * 所以这里使用 seckill:compensate:{messageId} 作为统一幂等标记，
  * 保证同一条 MQ 消息无论经过多少异常路径，Redis 库存最多只回补一次。
  */

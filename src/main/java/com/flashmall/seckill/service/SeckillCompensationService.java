@@ -2,7 +2,6 @@ package com.flashmall.seckill.service;
 
 /**
  * 秒杀补偿服务。
- *
  * 主要解决：Redis Lua 已经预扣库存，但后续订单没有创建成功时，
  * 需要把 Redis 库存和用户秒杀标记恢复，避免库存被“占住”。
  */

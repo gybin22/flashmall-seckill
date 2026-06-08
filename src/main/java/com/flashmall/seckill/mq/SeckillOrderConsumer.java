@@ -15,7 +15,6 @@ import java.io.IOException;
 
 /**
  * 秒杀订单消费者。
- *
  * 1. 使用 seckillRabbitListenerContainerFactory 专用消费容器。
  * 2. 消费并发数、最大并发数、prefetchCount 都可以在 application.yml 中配置。
  * 3. 订单创建成功后手动 ACK。

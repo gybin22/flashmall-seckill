@@ -2,7 +2,6 @@ package com.flashmall.seckill.constant;
 
 /**
  * 秒杀相关 Redis Key 统一生成工具类。
- *
  * 为什么要集中管理 key：
  * 1. 避免在代码各处手写字符串导致拼写不一致。
  * 2. 方便排查 Redis 时知道每类 key 的含义。
@@ -48,7 +47,6 @@ public final class SeckillRedisKeys {
 
     /**
      * Redis 预扣库存补偿幂等 key，例如 seckill:compensate:{messageId}。
-     *
      * 同一条秒杀 MQ 消息可能在消费者失败时补偿，也可能在死信队列扫描时补偿。
      * 这个 key 用来保证“同一条 messageId 对应的 Redis 库存最多只回补一次”，
      * 防止库存被重复加回导致后续超卖。
